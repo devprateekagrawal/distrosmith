@@ -657,7 +657,7 @@ impl DistroSmithApp {
         section_header(
             ui,
             "EFI System Partition Bootloaders",
-            "Choose the Linux bootloader folder to remove. Windows & UEFI fallback folders are locked.",
+            "Choose the Linux bootloader folder to remove. Windows, UEFI fallback & PC maker folders are locked.",
         );
 
         if self.report.efi_entries.is_empty() {

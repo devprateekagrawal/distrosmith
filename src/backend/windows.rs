@@ -250,15 +250,7 @@ impl SystemBackend for WindowsBackend {
             let mut verify_warnings = Vec::new();
             let current_parts = scan_partitions(&mut verify_warnings);
             for target in &plan.partitions_to_delete {
-                let verified = current_parts.iter().find(|p| {
-                    p.disk_number == target.disk_number
-                        && p.partition_number == target.partition_number
-                        && p.is_linux_candidate
-                        && !p.is_efi_system
-                        && p.drive_letter.is_none()
-                });
-
-                if verified.is_none() {
+                if !is_safe_to_delete(&current_parts, target) {
                     logs.push(ActionLog {
                         step: format!(
                             "Safety check Disk {} Part {}",
@@ -271,10 +263,7 @@ impl SystemBackend for WindowsBackend {
                     continue;
                 }
 
-                let cmd = format!(
-                    "Remove-Partition -DiskNumber {} -PartitionNumber {} -Confirm:$false",
-                    target.disk_number, target.partition_number
-                );
+                let cmd = remove_partition_command(target);
                 match cmd_no_window("powershell")
                     .args(["-NoProfile", "-Command", &cmd])
                     .output()
@@ -732,67 +721,117 @@ fn detect_boot_mode() -> BootMode {
     BootMode::Unknown
 }
 
+/// GPT types that only Linux uses. Anything else (Windows, Recovery, unknown) is
+/// never offered for deletion.
+const LINUX_GPT_TYPES: &[&str] = &[
+    "0fc63daf-8483-4772-8e79-3d69d8477de4", // filesystem data
+    "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f", // swap
+    "4f68bce3-e8cd-4db1-96e7-fbcaf984b709", // root (x86-64)
+    "933ac7e1-2eb4-4f13-b844-0e14e2aef915", // home
+    "bc13c2ff-59e6-4262-a352-b275fd6f7172", // extended boot
+    "e6d6d379-f507-44c2-a23c-238f2a3df928", // LVM
+    "ca7d7ccb-63ed-4c53-861c-1742536059cc", // LUKS
+    "a19d880f-05fc-4d3b-a006-743f0f84911e", // RAID
+];
+const EFI_GPT_TYPE: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
+
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct PsPartition {
-    disk_index: Option<u32>,
-    index: Option<u32>,
-    size: Option<u64>,
+    disk_number: u32,
+    partition_number: u32,
+    size: u64,
+    letter: String,
+    gpt_type: String,
     #[serde(rename = "Type")]
-    part_type: Option<String>,
+    part_type: String,
 }
 
 fn scan_partitions(warnings: &mut Vec<String>) -> Vec<DiskPartition> {
-    let script = "Get-CimInstance Win32_DiskPartition | Select-Object DiskIndex,Index,Size,Type | ConvertTo-Json -Compress";
+    // Must be Get-Partition: Remove-Partition uses the same numbers. Win32_DiskPartition
+    // skips the hidden MSR partition, so its numbers point at the wrong partition.
+    let script = "Get-Partition | ForEach-Object { [PSCustomObject]@{ DiskNumber=$_.DiskNumber; PartitionNumber=$_.PartitionNumber; Size=$_.Size; Letter=([string]$_.DriveLetter).Trim([char]0); GptType=[string]$_.GptType; Type=[string]$_.Type } } | ConvertTo-Json -Compress";
     let out = cmd_no_window("powershell")
         .args(["-NoProfile", "-Command", script])
         .output();
 
     let Ok(output) = out else {
-        warnings.push("Failed to query Win32_DiskPartition.".to_string());
+        warnings.push("Failed to run Get-Partition.".to_string());
         return Vec::new();
     };
     if !output.status.success() {
         warnings.push(format!(
-            "Win32_DiskPartition error: {}",
+            "Get-Partition error: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
         return Vec::new();
     }
 
-    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if raw.is_empty() {
-        return Vec::new();
+    match parse_partitions(&String::from_utf8_lossy(&output.stdout)) {
+        Ok(parts) => parts,
+        Err(e) => {
+            warnings.push(format!("Could not read the partition list: {e}"));
+            Vec::new()
+        }
     }
+}
 
-    let parsed: Vec<PsPartition> = if raw.starts_with('[') {
-        serde_json::from_str(&raw).unwrap_or_default()
-    } else if let Ok(single) = serde_json::from_str::<PsPartition>(&raw) {
-        vec![single]
-    } else {
+fn parse_partitions(json: &str) -> Result<Vec<DiskPartition>, serde_json::Error> {
+    let raw = json.trim();
+    let parsed: Vec<PsPartition> = if raw.is_empty() {
         Vec::new()
+    } else if raw.starts_with('[') {
+        serde_json::from_str(raw)?
+    } else {
+        vec![serde_json::from_str(raw)?]
     };
 
-    parsed
+    Ok(parsed
         .into_iter()
         .map(|p| {
-            let ptype = p.part_type.unwrap_or_else(|| "Unknown".to_string());
-            let lower = ptype.to_ascii_lowercase();
-            let is_efi = lower.contains("system");
-            let is_linux = (lower.contains("unknown") || lower.contains("linux")) && !is_efi;
-
+            let gpt = p
+                .gpt_type
+                .trim_matches(|c| c == '{' || c == '}')
+                .to_ascii_lowercase();
+            let drive_letter = (!p.letter.is_empty()).then(|| format!("{}:", p.letter));
             DiskPartition {
-                disk_number: p.disk_index.unwrap_or(0),
-                partition_number: p.index.unwrap_or(0) + 1,
-                size_bytes: p.size.unwrap_or(0),
-                drive_letter: None,
-                partition_type: ptype,
-                is_efi_system: is_efi,
-                is_linux_candidate: is_linux,
+                disk_number: p.disk_number,
+                partition_number: p.partition_number,
+                size_bytes: p.size,
+                is_efi_system: gpt == EFI_GPT_TYPE,
+                is_linux_candidate: drive_letter.is_none()
+                    && LINUX_GPT_TYPES.contains(&gpt.as_str()),
+                drive_letter,
+                partition_type: p.part_type,
                 os_hint: None,
             }
         })
-        .collect()
+        .collect())
+}
+
+/// The partition may only be deleted if it is still the same Linux partition the user picked.
+fn is_safe_to_delete(current: &[DiskPartition], target: &crate::model::PartitionTarget) -> bool {
+    current.iter().any(|p| {
+        p.disk_number == target.disk_number
+            && p.partition_number == target.partition_number
+            && p.size_bytes == target.size_bytes
+            && p.is_linux_candidate
+            && !p.is_efi_system
+            && p.drive_letter.is_none()
+    })
+}
+
+/// Re-checks type, size and drive letter inside the same command that deletes.
+fn remove_partition_command(target: &crate::model::PartitionTarget) -> String {
+    let types = LINUX_GPT_TYPES
+        .iter()
+        .map(|t| format!("'{{{t}}}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "$ErrorActionPreference='Stop'; $p = Get-Partition -DiskNumber {} -PartitionNumber {}; if (@({types}) -notcontains $p.GptType -or $p.Size -ne {} -or ([string]$p.DriveLetter).Trim([char]0)) {{ throw 'Partition no longer matches the selected Linux partition.' }}; $p | Remove-Partition -Confirm:$false",
+        target.disk_number, target.partition_number, target.size_bytes
+    )
 }
 
 struct MountedEsp {
@@ -1157,5 +1196,75 @@ impl Drop for MountedIso {
         let _ = cmd_no_window("powershell")
             .args(["-NoProfile", "-Command", &script])
             .output();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::PartitionTarget;
+
+    // A typical dual-boot disk, including the hidden MSR partition (number 2) that
+    // Win32_DiskPartition leaves out.
+    const DISK: &str = r#"[
+        {"DiskNumber":0,"PartitionNumber":1,"Size":268435456,"Letter":"","GptType":"{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}","Type":"System"},
+        {"DiskNumber":0,"PartitionNumber":2,"Size":16777216,"Letter":"","GptType":"{e3c9e316-0b5c-4db8-817d-f92df00215ae}","Type":"Reserved"},
+        {"DiskNumber":0,"PartitionNumber":3,"Size":483183820800,"Letter":"C","GptType":"{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}","Type":"Basic"},
+        {"DiskNumber":0,"PartitionNumber":5,"Size":270200000000,"Letter":"E","GptType":"{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}","Type":"Basic"},
+        {"DiskNumber":0,"PartitionNumber":6,"Size":2097152000,"Letter":"","GptType":"{de94bba4-06d1-4d40-a16a-bfd50179d6ac}","Type":"Recovery"},
+        {"DiskNumber":0,"PartitionNumber":7,"Size":19338887168,"Letter":"","GptType":"{0FC63DAF-8483-4772-8E79-3D69D8477DE4}","Type":"Unknown"}
+    ]"#;
+
+    fn target(partition_number: u32, size_bytes: u64) -> PartitionTarget {
+        PartitionTarget { disk_number: 0, partition_number, size_bytes }
+    }
+
+    #[test]
+    fn only_the_linux_partition_is_offered() {
+        let parts = parse_partitions(DISK).unwrap();
+        let linux: Vec<_> = parts.iter().filter(|p| p.is_linux_candidate).map(|p| p.partition_number).collect();
+        let efi: Vec<_> = parts.iter().filter(|p| p.is_efi_system).map(|p| p.partition_number).collect();
+        assert_eq!(linux, [7]);
+        assert_eq!(efi, [1]);
+    }
+
+    #[test]
+    fn refuses_everything_except_the_exact_linux_partition() {
+        let parts = parse_partitions(DISK).unwrap();
+        for p in &parts {
+            let allowed = is_safe_to_delete(&parts, &target(p.partition_number, p.size_bytes));
+            assert_eq!(allowed, p.partition_number == 7, "partition {}", p.partition_number);
+        }
+        assert!(!is_safe_to_delete(&parts, &target(7, 1)), "size changed");
+        assert!(!is_safe_to_delete(&parts, &target(5, 19338887168)), "number changed");
+    }
+
+    #[test]
+    fn handles_one_partition_and_bad_output() {
+        let one = r#"{"DiskNumber":1,"PartitionNumber":1,"Size":5,"Letter":"","GptType":"","Type":"Unknown"}"#;
+        let parts = parse_partitions(one).unwrap();
+        assert_eq!(parts.len(), 1);
+        assert!(!parts[0].is_linux_candidate, "unknown types are never Linux");
+        assert!(parse_partitions("").unwrap().is_empty());
+        assert!(parse_partitions("not json").is_err());
+    }
+
+    #[test]
+    fn live_scan_never_offers_a_windows_partition() {
+        let mut warnings = Vec::new();
+        for p in scan_partitions(&mut warnings) {
+            println!("{} {} {:?} {} linux={} efi={}", p.disk_number, p.partition_number, p.drive_letter, p.partition_type, p.is_linux_candidate, p.is_efi_system);
+            assert!(!(p.is_linux_candidate && (p.drive_letter.is_some() || p.partition_type == "Recovery")));
+        }
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn delete_command_rechecks_before_removing() {
+        let cmd = remove_partition_command(&target(7, 123));
+        assert!(cmd.contains("-DiskNumber 0 -PartitionNumber 7;"));
+        assert!(cmd.contains("$p.Size -ne 123"));
+        assert!(cmd.contains("'{0fc63daf-8483-4772-8e79-3d69d8477de4}'"));
+        assert!(cmd.find("throw").unwrap() < cmd.find("Remove-Partition").unwrap());
     }
 }

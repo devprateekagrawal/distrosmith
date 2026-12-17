@@ -121,6 +121,13 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// EFI folders created by PC makers and firmware vendors (BIOS updates, recovery,
+/// diagnostics). They are not Linux bootloaders, so they must never be removed.
+const VENDOR_EFI_FOLDERS: &[&str] = &[
+    "acer", "ami", "asus", "dell", "framework", "fujitsu", "gigabyte", "hp", "huawei", "insyde",
+    "intel", "lenovo", "lg", "msi", "oem", "phoenix", "razer", "samsung", "sony", "toshiba",
+];
+
 pub fn is_protected_efi_folder(name: &str) -> (bool, Option<String>) {
     let lower = name.to_ascii_lowercase();
     match lower.as_str() {
@@ -133,6 +140,10 @@ pub fn is_protected_efi_folder(name: &str) -> (bool, Option<String>) {
             Some("UEFI fallback bootloader — required by firmware".to_string()),
         ),
         "apple" => (true, Some("System firmware folder".to_string())),
+        vendor if VENDOR_EFI_FOLDERS.contains(&vendor) => (
+            true,
+            Some("PC maker or firmware folder — not a Linux bootloader".to_string()),
+        ),
         _ => (false, None),
     }
 }
@@ -151,5 +162,26 @@ pub fn friendly_distro_name(folder: &str) -> String {
         "microsoft" => "Windows Boot Manager".to_string(),
         "boot" => "UEFI Default Fallback".to_string(),
         other => format!("Bootloader ({other})"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locks_windows_and_vendor_folders_in_any_case() {
+        for name in ["Microsoft", "Boot", "APPLE", "Insyde", "insyde", "Lenovo", "HP", "Dell", "OEM"] {
+            let (protected, reason) = is_protected_efi_folder(name);
+            assert!(protected, "{name} should be locked");
+            assert!(reason.is_some(), "{name} should explain why it is locked");
+        }
+    }
+
+    #[test]
+    fn linux_folders_stay_removable() {
+        for name in ["ubuntu", "debian", "fedora", "arch", "manjaro", "opensuse", "kali", "pop", "systemd", "refind"] {
+            assert!(!is_protected_efi_folder(name).0, "{name} should be removable");
+        }
     }
 }
