@@ -314,6 +314,13 @@ impl DistroSmithApp {
                 ui.label("There is already a live system on this PC. Give its space back first, so you don't end up with two.");
             });
         }
+        if !self.shrink_limits_known() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                muted(ui, "Checking how much space each drive can spare. This takes a few seconds.");
+            });
+            return;
+        }
         let drives = self.windows_drives();
         if drives.is_empty() {
             note(ui, theme::YELLOW, |ui| {

@@ -137,6 +137,8 @@ src/
 └── backend/
     ├── mod.rs       # Demo Mode, previews and administrator relaunch
     ├── windows.rs   # Real changes: diskpart, mountvol, bcdedit, PowerShell
+    ├── windows/
+    │   └── disks.rs # Fast, read-only disk scan through the Windows API
     └── linux.rs     # Early Linux support (scanning only)
 ```
 

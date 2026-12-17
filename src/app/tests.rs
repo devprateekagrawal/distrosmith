@@ -254,3 +254,33 @@ fn sizes_follow_the_download() {
     assert_eq!(short_mb(9728), "9.5 GB");
     assert_eq!(short_bytes(60 * gb), "60 GB");
 }
+
+#[test]
+fn drive_step_waits_for_the_shrink_check() {
+    let mut h = demo();
+    let (_tx, rx) = mpsc::channel();
+    h.state_mut().shrink_check = ShrinkCheck::Running(rx);
+    click(&mut h, "Try or install it");
+    click(&mut h, "Browse for an .iso file");
+    click(&mut h, "Continue");
+    assert_eq!(screen(&h), Screen::Step(Flow::Install, 1));
+    assert!(h.state().source_drive.is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "D: Data").is_none(), "no drives yet");
+    click(&mut h, "Continue");
+    assert_eq!(screen(&h), Screen::Step(Flow::Install, 1));
+
+    // D: has plenty of free space, but Windows can't shrink it enough.
+    h.state_mut().apply_shrink_limits(&[("D:".into(), 1024)]);
+    h.run_steps(3);
+    assert_eq!(h.state().source_drive.as_deref(), Some("C:"));
+    click(&mut h, "Continue");
+    assert_eq!(screen(&h), Screen::Step(Flow::Install, 2));
+}
+
+#[test]
+fn only_installing_asks_for_the_shrink_check() {
+    let mut h = demo();
+    h.state_mut().shrink_check = ShrinkCheck::NotAsked;
+    click(&mut h, "Remove it");
+    assert!(matches!(h.state().shrink_check, ShrinkCheck::NotAsked));
+}

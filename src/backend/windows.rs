@@ -19,12 +19,14 @@ use crate::model::{
     FirmwareBootEntry, InstallPrepPlan, RemovalPlan, ScanReport, ShrinkableVolume,
 };
 
+mod disks;
+
 pub struct WindowsBackend;
 
 impl SystemBackend for WindowsBackend {
     fn scan(&self) -> ScanReport {
         let is_admin = check_is_admin();
-        let boot_mode = detect_boot_mode();
+        let boot_mode = disks::boot_mode();
         let mut warnings = Vec::new();
 
         if !is_admin {
@@ -34,8 +36,8 @@ impl SystemBackend for WindowsBackend {
             );
         }
 
-        let partitions = scan_partitions(&mut warnings);
-        let shrinkable_volumes = scan_shrinkable_volumes(&mut warnings);
+        let partitions = disks::partitions().unwrap_or_else(|_| scan_partitions(&mut warnings));
+        let shrinkable_volumes = disks::ntfs_volumes();
         let mut efi_entries = Vec::new();
         let mut firmware_entries = Vec::new();
         let mut efi_mount_point = None;
@@ -66,6 +68,13 @@ impl SystemBackend for WindowsBackend {
             warnings,
             is_demo: false,
         }
+    }
+
+    fn shrink_limits(&self) -> Vec<(String, u64)> {
+        scan_shrinkable_volumes(&mut Vec::new())
+            .into_iter()
+            .map(|v| (v.drive_letter, v.max_shrink_bytes))
+            .collect()
     }
 
     fn execute_plan(&self, plan: &RemovalPlan, dry_run: bool) -> Vec<ActionLog> {
@@ -684,43 +693,6 @@ fn check_is_admin() -> bool {
         .unwrap_or(false)
 }
 
-fn detect_boot_mode() -> BootMode {
-    let out = cmd_no_window("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "(Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control' -Name PEFirmwareType -ErrorAction SilentlyContinue).PEFirmwareType",
-        ])
-        .output();
-
-    if let Ok(o) = out {
-        let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
-        match text.as_str() {
-            "2" => return BootMode::Uefi,
-            "1" => return BootMode::LegacyBios,
-            _ => {}
-        }
-    }
-
-    // Fallback: Confirm-SecureBootUEFI succeeds (True or False) on UEFI and errors as unsupported on Legacy BIOS
-    if let Ok(o) = cmd_no_window("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "try { $null = Confirm-SecureBootUEFI; 'UEFI' } catch { if ($_.Exception.Message -match 'not supported') { 'BIOS' } else { 'UEFI' } }",
-        ])
-        .output()
-    {
-        let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
-        if text == "UEFI" {
-            return BootMode::Uefi;
-        } else if text == "BIOS" {
-            return BootMode::LegacyBios;
-        }
-    }
-    BootMode::Unknown
-}
-
 /// GPT types that only Linux uses. Anything else (Windows, Recovery, unknown) is
 /// never offered for deletion.
 const LINUX_GPT_TYPES: &[&str] = &[
@@ -789,24 +761,34 @@ fn parse_partitions(json: &str) -> Result<Vec<DiskPartition>, serde_json::Error>
     Ok(parsed
         .into_iter()
         .map(|p| {
-            let gpt = p
-                .gpt_type
-                .trim_matches(|c| c == '{' || c == '}')
-                .to_ascii_lowercase();
-            let drive_letter = (!p.letter.is_empty()).then(|| format!("{}:", p.letter));
-            DiskPartition {
-                disk_number: p.disk_number,
-                partition_number: p.partition_number,
-                size_bytes: p.size,
-                is_efi_system: gpt == EFI_GPT_TYPE,
-                is_linux_candidate: drive_letter.is_none()
-                    && LINUX_GPT_TYPES.contains(&gpt.as_str()),
-                drive_letter,
-                partition_type: p.part_type,
-                os_hint: None,
-            }
+            let letter = (!p.letter.is_empty()).then(|| format!("{}:", p.letter));
+            to_partition(p.disk_number, p.partition_number, p.size, letter, &p.gpt_type, &p.part_type)
         })
         .collect())
+}
+
+/// The one place that decides whether a partition may be offered as Linux.
+fn to_partition(
+    disk_number: u32,
+    partition_number: u32,
+    size_bytes: u64,
+    drive_letter: Option<String>,
+    gpt_type: &str,
+    partition_type: &str,
+) -> DiskPartition {
+    let gpt = gpt_type
+        .trim_matches(|c| c == '{' || c == '}')
+        .to_ascii_lowercase();
+    DiskPartition {
+        disk_number,
+        partition_number,
+        size_bytes,
+        is_efi_system: gpt == EFI_GPT_TYPE,
+        is_linux_candidate: drive_letter.is_none() && LINUX_GPT_TYPES.contains(&gpt.as_str()),
+        drive_letter,
+        partition_type: partition_type.to_string(),
+        os_hint: None,
+    }
 }
 
 /// The partition may only be deleted if it is still the same Linux partition the user picked.
@@ -1256,6 +1238,31 @@ mod tests {
             println!("{} {} {:?} {} linux={} efi={}", p.disk_number, p.partition_number, p.drive_letter, p.partition_type, p.is_linux_candidate, p.is_efi_system);
             assert!(!(p.is_linux_candidate && (p.drive_letter.is_some() || p.partition_type == "Recovery")));
         }
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    /// The scan must agree with the PowerShell check that runs before a deletion.
+    #[test]
+    fn fast_scan_matches_powershell() {
+        let key = |p: DiskPartition| {
+            (
+                (p.disk_number, p.partition_number, p.size_bytes, p.drive_letter),
+                (p.is_efi_system, p.is_linux_candidate),
+            )
+        };
+        let mut warnings = Vec::new();
+        let mut fast: Vec<_> = disks::partitions().unwrap().into_iter().map(key).collect();
+        let mut slow: Vec<_> = scan_partitions(&mut warnings).into_iter().map(key).collect();
+        fast.sort();
+        slow.sort();
+        assert_eq!(fast, slow);
+
+        let key = |v: ShrinkableVolume| (v.drive_letter, v.label, v.total_bytes);
+        let mut fast: Vec<_> = disks::ntfs_volumes().into_iter().map(key).collect();
+        let mut slow: Vec<_> = scan_shrinkable_volumes(&mut warnings).into_iter().map(key).collect();
+        fast.sort();
+        slow.sort();
+        assert_eq!(fast, slow);
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 

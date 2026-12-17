@@ -11,6 +11,10 @@ mod linux;
 
 pub trait SystemBackend {
     fn scan(&self) -> ScanReport;
+    /// How far each drive can shrink. Slow, so it is only asked for when installing.
+    fn shrink_limits(&self) -> Vec<(String, u64)> {
+        Vec::new()
+    }
     fn execute_plan(&self, plan: &RemovalPlan, dry_run: bool) -> Vec<ActionLog>;
     fn execute_install_prep(&self, plan: &InstallPrepPlan, dry_run: bool) -> Vec<ActionLog>;
     fn rollback_install_prep(&self, source_drive: &str, dry_run: bool) -> Vec<ActionLog>;
