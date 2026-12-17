@@ -1,87 +1,147 @@
-# DistroSmith
+<p align="center">
+  <img src="assets/icon.png" width="128" alt="DistroSmith icon">
+</p>
 
-**DistroSmith** is an open-source, Rust-powered desktop utility for dual-booting and cleanly managing Linux distributions alongside Windows—without needing a USB stick and **without disabling Secure Boot** (as long as your distro's `.iso` supports Secure Boot).
+<h1 align="center">DistroSmith</h1>
 
-> **Tested & Verified:** Tested end-to-end with **Kubuntu** (split-ISO no-USB boot and installation with Secure Boot enabled).
-
-It solves two common dual-boot problems:
-1. **No-USB Split-ISO Install Prep:** Safely shrinks an NTFS Windows drive to create a **FAT32 `LIVE_BOOT`** + **NTFS `LIVE_DATA`** split setup from an official Linux `.iso` (solving FAT32's 4 GB file-size limit while keeping Microsoft-signed `shimx64.efi` intact so Secure Boot can stay **ON** for any Secure Boot–compatible distro).
-2. **Clean Distro Uninstaller:** Removes leftover `\EFI\<distro>\` folders, cleans stale UEFI NVRAM firmware boot entries, restores `Windows Boot Manager` (`{bootmgr}`) priority, and optionally deletes unmounted Linux partitions—after backing up your BCD and EFI files first.
-
----
-
-## Features
-
-- **Install Prep (No USB • Secure Boot Compatible)**
-  - Native `.iso` file picker (`rfd`) with automatic `LIVE_DATA` size calculation (`2× ISO size + 512 MB` when copying the full `.iso` for offline `/cdrom` bind-mounting, or `ISO size + 1,024 MB` otherwise).
-  - Displays each NTFS drive's exact **Max shrinkable** space (`Get-PartitionSupportedSize`) before running `diskpart`.
-  - **`LIVE_BOOT` (FAT32):** Copies `/EFI`, `/boot`, `/.disk`, and `/casper/*` (excluding `*.squashfs`), then hides the `LIVE_BOOT` drive letter from File Explorer.
-  - **`LIVE_DATA` (NTFS):** Copies all ISO root contents (`casper`, `.disk`, `dists`, `pool`, `preseed`, `md5sum.txt`, etc.) except `/EFI` and `/boot`, plus an optional full `.iso` copy and `mount_cdrom.sh` helper.
-  - **Automatic & Manual Rollback:** If any copy step fails after creating `LIVE_BOOT` / `LIVE_DATA`, DistroSmith automatically deletes both temporary partitions and extends your source drive back. A manual **Rollback LIVE_BOOT/DATA & Extend** button is also available anytime.
-- **Clean UEFI & Partition Uninstaller**
-  - Scans the EFI System Partition (`mountvol`) and UEFI NVRAM (`bcdedit /enum firmware`) in the background so the UI never freezes.
-  - Hard-locks protected system folders (`Microsoft`, `Boot`, `Apple`) and `{bootmgr}` so Windows cannot be broken.
-  - Filters **Disk Partitions** to hide Windows-only drives (`C:`, Recovery, MSR) and show only the **Shared Boot (EFI)** partition and target OS Linux partition(s).
-  - Creates automatic backups of Windows BCD (`bcdedit /export`) and the target `\EFI\<distro>\` folder in `%USERPROFILE%\DistroSmithBackups\` before live deletion.
-- **Built-in Safety Controls**
-  - **Dry Run (Safe)** enabled by default—previews every action without modifying disks, EFI, or NVRAM.
-  - **Demo Mode** to test the full workflow on simulated data.
-  - **Typed confirmation** (`INSTALL` or the target distro folder name) required for all live writes.
-  - One-click **Relaunch** button to elevate via Windows UAC when opened as a standard user.
+<p align="center">
+  <b>Try or install Linux without a USB stick, and remove it properly when you're done.</b><br>
+  A free, open-source Windows app for dual-booting.
+</p>
 
 ---
 
-## Architecture & How It Works
+DistroSmith helps at both ends of dual-booting:
+
+| | What it does |
+|---|---|
+| **1. Install without a USB** | Shrinks a Windows drive a little and turns that space into a bootable Linux live system, made from the `.iso` you downloaded. |
+| **2. Uninstall cleanly** | Removes the Linux partition **and** the boot files and boot menu entries it leaves behind, then puts Windows first again. |
+
+## Download
+
+Get `distrosmith.exe` from the [latest release](https://github.com/devprateekagrawal/distrosmith/releases/latest). There is nothing to install.
+
+The app isn't code-signed, so Windows SmartScreen may warn you the first time. You can compare the file with the SHA-256 checksum on the release page, or [build it yourself](#build-from-source).
+
+> **Back up your important files first.** DistroSmith changes partitions and boot settings, and any tool that does this carries some risk. If your drive uses BitLocker or device encryption, save your recovery key too.
+
+## 1. Install Linux without a USB stick
+
+Normally you need a USB stick to start a Linux installer. DistroSmith uses a small part of your hard drive or SSD instead.
+
+It shrinks the drive you choose and creates two temporary partitions:
+
+- **`LIVE_BOOT`** (FAT32): the files your PC needs to start Linux
+- **`LIVE_DATA`** (NTFS): the rest of the live system, including files too big for FAT32's 4 GB limit
+
+The ISO's own signed boot files are copied unchanged, so Secure Boot can stay on if your distro supports it.
+
+### How to use it
+
+1. Run DistroSmith as administrator and open **Install Prep (No USB)**.
+2. Choose your Linux `.iso` and the Windows drive to shrink.
+3. Keep **Dry Run** on and preview what will happen.
+4. Turn **Dry Run** off, type `INSTALL`, and create the partitions.
+5. Restart and open your PC's boot menu (often F12, F11, F9 or Esc), then choose the new Linux boot option.
+6. Try Linux, or install it.
+
+**Good to know**
+
+- The live partitions are only for starting Linux. **The installed system needs its own free space**, so shrink a drive further in Windows Disk Management first.
+- In the installer, use manual partitioning or "install alongside Windows". **Don't choose "Erase disk"**: it deletes Windows.
+- Some PCs don't show internal partitions in their boot menu. If yours doesn't, look for a "boot from file" option in the BIOS.
+- When you're finished, use **Rollback LIVE_BOOT/DATA & Extend** to delete the temporary partitions and give the space back. If copying fails partway, this happens automatically.
+
+### Which distros work?
+
+It is designed for Ubuntu-style ISOs, which keep their live system in a `casper` folder: Ubuntu, Kubuntu and similar. **Kubuntu has been tested from start to finish, with Secure Boot on.** Other distros are untested and may not boot.
+
+## 2. Uninstall Linux cleanly
+
+Many people remove Linux by just deleting its partition. That frees the space, but leaves the rest behind:
+
+| What Linux leaves behind | What can go wrong |
+|---|---|
+| Its folder on the EFI partition, such as `EFI\ubuntu` | Old boot files stay on your disk |
+| Its entry in the PC's boot menu | A dead "ubuntu" option stays in the BIOS |
+| Its place at the top of the boot order | The PC can stop at a `grub>` or `grub rescue>` prompt instead of starting Windows |
+
+**DistroSmith handles all of it in one go:**
+
+1. Backs up your Windows boot settings and the Linux boot folder
+2. Deletes the Linux boot folder
+3. Deletes the Linux boot menu entry
+4. Puts Windows Boot Manager first
+5. Deletes the Linux partition, if you select it
+
+### How to use it
+
+1. Run DistroSmith as administrator and open **EFI Bootloaders**.
+2. Select your distro. Kubuntu and other Ubuntu-based systems usually appear as **Ubuntu**. The matching boot entry is selected for you.
+3. In **Disk Partitions**, select the Linux partition. **Check its size carefully, because everything on it will be erased.**
+4. Open **Review & Clean** and preview it with **Dry Run** on.
+5. Turn **Dry Run** off, type the folder name to confirm, and run it.
+
+Afterwards the space is unallocated. If it sits directly after a Windows drive, you can add it with **Extend Volume** in Disk Management.
+
+Already deleted the partition yourself? You can still use DistroSmith to clear the leftover boot files and entry.
+
+## Safety
+
+- **Dry Run is on by default**, so nothing changes until you turn it off.
+- **You type a confirmation** before any install prep or removal.
+- **Backups come first**, saved in `%USERPROFILE%\DistroSmithBackups\`. They cover boot files and settings, **not** the files on your Linux partition.
+- **Important folders are locked:** Windows, the UEFI fallback, and common PC maker folders such as Lenovo, HP, Dell and Insyde.
+- **Only known Linux partition types can be deleted.** Type, size and number are checked again at the moment of deletion, so Windows, Recovery and EFI partitions are refused.
+- **Demo Mode** lets you explore the app with made-up data.
+
+## Requirements
+
+- Windows 10 or 11, 64-bit, on a UEFI PC
+- Administrator rights for real changes
+- An NTFS drive with enough free space to shrink, for install prep
+
+The app also compiles for Linux, but that version can't make changes yet.
+
+## Build from source
+
+Install [Rust](https://rustup.rs/), then run:
+
+```powershell
+cargo build --release
+.\target\release\distrosmith.exe
+```
+
+You also need either the Visual Studio C++ Build Tools, or the GNU toolchain with MinGW-w64:
+
+```powershell
+rustup default stable-x86_64-pc-windows-gnu
+winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT
+```
+
+Run the tests with `cargo test`.
+
+<details>
+<summary>How the code is organised</summary>
 
 ```text
 src/
-├── main.rs              # Window entry point (windows_subsystem = "windows")
-├── model.rs             # Shared data types, protected-folder rules, plan structs
-├── app.rs               # Modern dark egui/eframe UI + background worker threads
+├── main.rs          # Starts the app window
+├── app.rs           # Interface (egui/eframe) and background tasks
+├── model.rs         # Shared types and the locked-folder rules
 └── backend/
-    ├── mod.rs           # SystemBackend trait, Demo Mode, Dry-Run simulator, UAC relaunch
-    ├── windows.rs       # Windows implementation (WMI/CIM, diskpart, mountvol, bcdedit, Mount-DiskImage)
-    └── linux.rs         # Linux implementation foundation (/boot/efi/EFI, efibootmgr)
+    ├── mod.rs       # Demo Mode, Dry Run and administrator relaunch
+    ├── windows.rs   # Real changes: diskpart, mountvol, bcdedit, PowerShell
+    └── linux.rs     # Early Linux support (scanning only)
 ```
 
-### Under the Hood (Windows)
-1. **Privilege & Firmware Detection:** Checks Windows integrity level SIDs (`S-1-16-12288` / `S-1-16-16384`) via `whoami /groups` and detects UEFI vs. Legacy BIOS via `PEFirmwareType` / `Confirm-SecureBootUEFI`.
-2. **Fast Disk & Volume Inspection:** Queries `Win32_DiskPartition` via `Get-CimInstance` and NTFS shrink limits via `Get-PartitionSupportedSize` on a background thread (`CREATE_NO_WINDOW` on all child processes).
-3. **EFI & NVRAM Inspection:** Temporarily mounts the EFI System Partition to an unused drive letter (`mountvol <letter> /S`) via an RAII `MountedEsp` guard (always unmounts on drop) and parses `bcdedit /enum firmware`.
-4. **Split-ISO Preparation:** Mounts the `.iso` via `Mount-DiskImage` (auto-dismounted via RAII `MountedIso` guard), shrinks the chosen NTFS volume via `diskpart`, formats `LIVE_BOOT` (FAT32) and `LIVE_DATA` (NTFS), and copies files cleanly.
+</details>
 
----
+## Contributing
 
-## Building from Source
-
-### Windows (GNU Toolchain + MinGW-w64)
-1. Install [Rust](https://rustup.rs/) and the GNU toolchain:
-   ```powershell
-   rustup toolchain install stable-x86_64-pc-windows-gnu
-   rustup default stable-x86_64-pc-windows-gnu
-   ```
-2. Install MinGW-w64 (provides `dlltool.exe`, `as.exe`, `gcc.exe`):
-   ```powershell
-   winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT
-   ```
-3. Build and run:
-   ```powershell
-   cargo build --release
-   .\target\release\distrosmith.exe
-   ```
-
-*(Alternatively, with Visual Studio C++ Build Tools installed, `stable-x86_64-pc-windows-msvc` builds with `cargo build --release`.)*
-
-### Linux (Phase 2 Backend)
-```bash
-cargo build --release
-```
-*(Requires standard X11/Wayland development libraries for `eframe`.)*
-
----
-
-## Disclaimer
-Modifying disk partitions, EFI bootloaders, and UEFI NVRAM entries carries inherent risk. Always keep **Dry Run (Safe)** enabled to review planned operations first, verify backups in `%USERPROFILE%\DistroSmithBackups\`, and ensure important data is backed up before shrinking or deleting partitions.
+Bug reports and pull requests are welcome. Reports of which distros and PCs work are especially useful.
 
 ## License
-Licensed under the [MIT License](LICENSE).
+
+[MIT](LICENSE). Provided as is, without warranty.
