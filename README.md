@@ -39,10 +39,10 @@ The ISO's own signed boot files are copied unchanged, so Secure Boot can stay on
 
 ### How to use it
 
-1. Run DistroSmith as administrator and open **Install Prep (No USB)**.
-2. Choose your Linux `.iso` and the Windows drive to shrink.
-3. Keep **Dry Run** on and preview what will happen.
-4. Turn **Dry Run** off, type `INSTALL`, and create the partitions.
+1. Run DistroSmith as administrator and choose **Try or install it**.
+2. Choose your Linux `.iso`, then the Windows drive to shrink.
+3. Check the list of exactly what will happen.
+4. Type `INSTALL` and select **Create live system**.
 5. Restart and open your PC's boot menu (often F12, F11, F9 or Esc), then choose the new Linux boot option.
 6. Try Linux, or install it.
 
@@ -51,7 +51,7 @@ The ISO's own signed boot files are copied unchanged, so Secure Boot can stay on
 - The live partitions are only for starting Linux. **The installed system needs its own free space**, so shrink a drive further in Windows Disk Management first.
 - In the installer, use manual partitioning or "install alongside Windows". **Don't choose "Erase disk"**: it deletes Windows.
 - Some PCs don't show internal partitions in their boot menu. If yours doesn't, look for a "boot from file" option in the BIOS.
-- When you're finished, use **Rollback LIVE_BOOT/DATA & Extend** to delete the temporary partitions and give the space back. If copying fails partway, this happens automatically.
+- When you're finished, choose **Give live system space back** on the first screen. It deletes the temporary partitions and adds **all** unallocated space directly after the drive back to it, including any you set aside there for Linux. If copying fails partway, this happens automatically.
 
 ### Which distros work?
 
@@ -73,15 +73,15 @@ Many people remove Linux by just deleting its partition. That frees the space, b
 2. Deletes the Linux boot folder
 3. Deletes the Linux boot menu entry
 4. Puts Windows Boot Manager first
-5. Deletes the Linux partition, if you select it
+5. Deletes the Linux partition, if you choose to erase it
 
 ### How to use it
 
-1. Run DistroSmith as administrator and open **EFI Bootloaders**.
-2. Select your distro. Kubuntu and other Ubuntu-based systems usually appear as **Ubuntu**. The matching boot entry is selected for you.
-3. In **Disk Partitions**, select the Linux partition. **Check its size carefully, because everything on it will be erased.**
-4. Open **Review & Clean** and preview it with **Dry Run** on.
-5. Turn **Dry Run** off, type the folder name to confirm, and run it.
+1. Run DistroSmith as administrator and choose **Remove it**.
+2. Choose your Linux system. Kubuntu and other Ubuntu-based systems usually appear as **Ubuntu**. The matching boot menu entry is selected for you.
+3. Choose whether to erase the Linux partition too. **Check its size carefully, because everything on it will be erased.**
+4. Check the list of exactly what will happen.
+5. Type the folder name it shows, such as `ubuntu`, and select **Remove Linux**.
 
 Afterwards the space is unallocated. If it sits directly after a Windows drive, you can add it with **Extend Volume** in Disk Management.
 
@@ -89,8 +89,8 @@ Already deleted the partition yourself? You can still use DistroSmith to clear t
 
 ## Safety
 
-- **Dry Run is on by default**, so nothing changes until you turn it off.
-- **You type a confirmation** before any install prep or removal.
+- **You always see the full plan first**, and what you see is what runs.
+- **Nothing changes until you type a confirmation.**
 - **Backups come first**, saved in `%USERPROFILE%\DistroSmithBackups\`. They cover boot files and settings, **not** the files on your Linux partition.
 - **Important folders are locked:** Windows, the UEFI fallback, and common PC maker folders such as Lenovo, HP, Dell and Insyde.
 - **Only known Linux partition types can be deleted.** Type, size and number are checked again at the moment of deletion, so Windows, Recovery and EFI partitions are refused.
@@ -128,10 +128,14 @@ Run the tests with `cargo test`.
 ```text
 src/
 ├── main.rs          # Starts the app window
-├── app.rs           # Interface (egui/eframe) and background tasks
+├── app/
+│   ├── mod.rs       # Wizard steps, the plan to run and background tasks
+│   ├── screens.rs   # What each screen shows (egui/eframe)
+│   ├── theme.rs     # Colours, fonts and buttons
+│   └── tests.rs     # Clicks through every flow in Demo Mode
 ├── model.rs         # Shared types and the locked-folder rules
 └── backend/
-    ├── mod.rs       # Demo Mode, Dry Run and administrator relaunch
+    ├── mod.rs       # Demo Mode, previews and administrator relaunch
     ├── windows.rs   # Real changes: diskpart, mountvol, bcdedit, PowerShell
     └── linux.rs     # Early Linux support (scanning only)
 ```

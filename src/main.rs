@@ -15,7 +15,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("DistroSmith")
             .with_icon(icon)
-            .with_inner_size([900.0, 620.0])
+            .with_inner_size([900.0, 660.0])
             .with_min_inner_size([720.0, 480.0]),
         ..Default::default()
     };
@@ -23,6 +23,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "DistroSmith",
         options,
-        Box::new(|cc| Ok(Box::new(DistroSmithApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(DistroSmithApp::new(&cc.egui_ctx)))),
     )
 }

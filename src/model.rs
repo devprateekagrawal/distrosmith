@@ -165,6 +165,11 @@ pub fn friendly_distro_name(folder: &str) -> String {
     }
 }
 
+/// False for folders DistroSmith can't name, which may not belong to Linux at all.
+pub fn is_known_distro_folder(folder: &str) -> bool {
+    !is_protected_efi_folder(folder).0 && !friendly_distro_name(folder).starts_with("Bootloader (")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +187,7 @@ mod tests {
     fn linux_folders_stay_removable() {
         for name in ["ubuntu", "debian", "fedora", "arch", "manjaro", "opensuse", "kali", "pop", "systemd", "refind"] {
             assert!(!is_protected_efi_folder(name).0, "{name} should be removable");
+            assert!(is_known_distro_folder(name), "{name} should be recognised");
         }
     }
 }
