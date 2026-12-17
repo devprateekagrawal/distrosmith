@@ -57,6 +57,10 @@ The ISO's own signed boot files are copied unchanged, so Secure Boot can stay on
 
 It is designed for Ubuntu-style ISOs, which keep their live system in a `casper` folder: Ubuntu, Kubuntu and similar. **Kubuntu has been tested from start to finish, with Secure Boot on.** Other distros are untested and may not boot.
 
+### After Linux is installed
+
+Some Linux apps download as a `.tar.gz` file with no installer. Our companion app, **[Install on Linux](https://github.com/devprateekagrawal/install-on-linux)**, installs them for you and adds Start Menu and desktop icons. It can also turn them into `.deb` packages. It's made for Kubuntu, where you can right-click the file to install it.
+
 ## 2. Uninstall Linux cleanly
 
 Many people remove Linux by just deleting its partition. That frees the space, but leaves the rest behind:
