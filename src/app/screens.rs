@@ -314,13 +314,6 @@ impl DistroSmithApp {
                 ui.label("There is already a live system on this PC. Give its space back first, so you don't end up with two.");
             });
         }
-        if !self.shrink_limits_known() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                muted(ui, "Checking how much space each drive can spare. This takes a few seconds.");
-            });
-            return;
-        }
         let drives = self.windows_drives();
         if drives.is_empty() {
             note(ui, theme::YELLOW, |ui| {
@@ -332,10 +325,7 @@ impl DistroSmithApp {
             let detail = if fits {
                 format!("{} free", short_bytes(v.free_bytes))
             } else {
-                format!(
-                    "Windows can only free up {} here",
-                    short_bytes(v.max_shrink_bytes)
-                )
+                format!("Only {} free, which isn't enough", short_bytes(v.free_bytes))
             };
             let selected = fits && self.source_drive.as_ref() == Some(&v.drive_letter);
             if choice(ui, selected, fits, theme::TEAL, &drive_name(v), &detail) {
@@ -589,7 +579,7 @@ impl DistroSmithApp {
             muted(
                 ui,
                 match self.job.as_ref().map(Job::flow) {
-                    Some(Flow::Install) => "Copying the Linux files can take several minutes.",
+                    Some(Flow::Install) => "Checking the drive and copying the Linux files can take several minutes.",
                     _ => "This usually takes less than a minute.",
                 },
             );

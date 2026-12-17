@@ -16,7 +16,7 @@ use serde::Deserialize;
 use super::{simulate_install_prep, simulate_plan, simulate_rollback_install_prep, SystemBackend};
 use crate::model::{
     friendly_distro_name, is_protected_efi_folder, ActionLog, BootMode, DiskPartition, EfiEntry,
-    FirmwareBootEntry, InstallPrepPlan, RemovalPlan, ScanReport, ShrinkableVolume,
+    FirmwareBootEntry, InstallPrepPlan, RemovalPlan, ScanReport,
 };
 
 mod disks;
@@ -68,13 +68,6 @@ impl SystemBackend for WindowsBackend {
             warnings,
             is_demo: false,
         }
-    }
-
-    fn shrink_limits(&self) -> Vec<(String, u64)> {
-        scan_shrinkable_volumes(&mut Vec::new())
-            .into_iter()
-            .map(|v| (v.drive_letter, v.max_shrink_bytes))
-            .collect()
     }
 
     fn execute_plan(&self, plan: &RemovalPlan, dry_run: bool) -> Vec<ActionLog> {
@@ -335,8 +328,7 @@ impl SystemBackend for WindowsBackend {
             return logs;
         }
 
-        let mut warn = Vec::new();
-        let volumes = scan_shrinkable_volumes(&mut warn);
+        let volumes = disks::ntfs_volumes();
         let Some(vol) = volumes
             .iter()
             .find(|v| v.drive_letter.eq_ignore_ascii_case(&plan.source_drive))
@@ -351,14 +343,16 @@ impl SystemBackend for WindowsBackend {
 
         let total_mb = plan.boot_part_mb + plan.data_part_mb;
         let required_bytes = total_mb * 1024 * 1024;
-        if vol.max_shrink_bytes < required_bytes {
+        // If Windows can't say, diskpart's `minimum` still stops a shrink that is too small.
+        let max_shrink = shrink_limit(&vol.drive_letter).unwrap_or(vol.free_bytes);
+        if max_shrink < required_bytes {
             logs.push(ActionLog {
                 step: "Shrinkable space check".to_string(),
                 success: false,
                 detail: format!(
                     "{} can only shrink by {} (you requested {} MB). Pick another drive or reduce partition sizes.",
                     plan.source_drive,
-                    crate::model::format_bytes(vol.max_shrink_bytes),
+                    crate::model::format_bytes(max_shrink),
                     total_mb
                 ),
             });
@@ -384,7 +378,7 @@ impl SystemBackend for WindowsBackend {
         let vol_letter = plan.source_drive.trim_end_matches(':');
 
         let diskpart_script = format!(
-            "select volume {vol_letter}\nshrink desired={total_mb}\ncreate partition primary size={}\nformat fs=fat32 quick label=\"LIVE_BOOT\"\nassign letter={boot_letter}\nselect volume {vol_letter}\ncreate partition primary size={}\nformat fs=ntfs quick label=\"LIVE_DATA\"\nassign letter={data_letter}\n",
+            "select volume {vol_letter}\nshrink desired={total_mb} minimum={total_mb}\ncreate partition primary size={}\nformat fs=fat32 quick label=\"LIVE_BOOT\"\nassign letter={boot_letter}\nselect volume {vol_letter}\ncreate partition primary size={}\nformat fs=ntfs quick label=\"LIVE_DATA\"\nassign letter={data_letter}\n",
             plan.boot_part_mb, plan.data_part_mb
         );
 
@@ -1052,59 +1046,21 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct PsVolume {
-    drive_letter: Option<String>,
-    file_system_label: Option<String>,
-    size_remaining: Option<u64>,
-    size: Option<u64>,
-    max_shrink_bytes: Option<u64>,
-}
-
-fn scan_shrinkable_volumes(warnings: &mut Vec<String>) -> Vec<ShrinkableVolume> {
-    let script = "Get-Volume | Where-Object { $_.DriveType -eq 'Fixed' -and $_.FileSystem -eq 'NTFS' -and $_.DriveLetter } | ForEach-Object { $dl = $_.DriveLetter.ToString(); $p = Get-Partition -DriveLetter $dl -ErrorAction SilentlyContinue; $s = if($p){ $p | Get-PartitionSupportedSize -ErrorAction SilentlyContinue } else { $null }; $maxShrink = if($p -and $s -and $p.Size -gt $s.SizeMin){ [uint64]($p.Size - $s.SizeMin) } else { [uint64]$_.SizeRemaining }; [PSCustomObject]@{ DriveLetter=$dl; FileSystemLabel=$_.FileSystemLabel; SizeRemaining=$_.SizeRemaining; Size=$_.Size; MaxShrinkBytes=$maxShrink } } | ConvertTo-Json -Compress";
-    let Ok(output) = cmd_no_window("powershell")
-        .args(["-NoProfile", "-Command", script])
+/// How far Windows can shrink this drive. It analyses the whole drive, which can take minutes,
+/// so only ask about the drive that is about to be shrunk.
+fn shrink_limit(drive: &str) -> Option<u64> {
+    let letter = drive.trim_end_matches(':');
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; $p = Get-Partition -DriveLetter '{letter}'; [uint64]($p.Size - ($p | Get-PartitionSupportedSize).SizeMin)"
+    );
+    let out = cmd_no_window("powershell")
+        .args(["-NoProfile", "-Command", &script])
         .output()
-    else {
-        warnings.push("Failed to query NTFS volumes.".to_string());
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
+        .ok()?;
+    if !out.status.success() {
+        return None;
     }
-
-    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if raw.is_empty() {
-        return Vec::new();
-    }
-
-    let parsed: Vec<PsVolume> = if raw.starts_with('[') {
-        serde_json::from_str(&raw).unwrap_or_default()
-    } else if let Ok(single) = serde_json::from_str::<PsVolume>(&raw) {
-        vec![single]
-    } else {
-        Vec::new()
-    };
-
-    parsed
-        .into_iter()
-        .filter_map(|v| {
-            let dl = v.drive_letter?.trim().to_string();
-            if dl.is_empty() {
-                return None;
-            }
-            let free = v.size_remaining.unwrap_or(0);
-            Some(ShrinkableVolume {
-                drive_letter: format!("{dl}:"),
-                label: v.file_system_label.unwrap_or_default(),
-                free_bytes: free,
-                total_bytes: v.size.unwrap_or(0),
-                max_shrink_bytes: v.max_shrink_bytes.unwrap_or(free),
-            })
-        })
-        .collect()
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
 fn find_free_drive_letters(count: usize) -> Vec<char> {
@@ -1257,9 +1213,16 @@ mod tests {
         slow.sort();
         assert_eq!(fast, slow);
 
-        let key = |v: ShrinkableVolume| (v.drive_letter, v.label, v.total_bytes);
-        let mut fast: Vec<_> = disks::ntfs_volumes().into_iter().map(key).collect();
-        let mut slow: Vec<_> = scan_shrinkable_volumes(&mut warnings).into_iter().map(key).collect();
+        let script = "Get-Volume | Where-Object { $_.DriveType -eq 'Fixed' -and $_.FileSystem -eq 'NTFS' -and $_.DriveLetter } | ForEach-Object { \"$($_.DriveLetter):|$($_.FileSystemLabel)|$($_.Size)\" }";
+        let out = cmd_no_window("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .output()
+            .unwrap();
+        let mut slow: Vec<_> = String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect();
+        let mut fast: Vec<_> = disks::ntfs_volumes()
+            .into_iter()
+            .map(|v| format!("{}|{}|{}", v.drive_letter, v.label, v.total_bytes))
+            .collect();
         fast.sort();
         slow.sort();
         assert_eq!(fast, slow);

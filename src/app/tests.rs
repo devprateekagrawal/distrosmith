@@ -151,11 +151,11 @@ fn give_space_back_from_start_to_finish() {
 #[test]
 fn drives_without_room_and_the_live_system_itself_are_not_usable() {
     let mut h = demo_with(|r| {
-        r.shrinkable_volumes[0].max_shrink_bytes = 2 * 1024 * 1024 * 1024;
+        r.shrinkable_volumes[0].free_bytes = 2 * 1024 * 1024 * 1024;
         let mut live = r.shrinkable_volumes[0].clone();
         live.drive_letter = "L:".to_string();
         live.label = "LIVE_DATA".to_string();
-        live.max_shrink_bytes = u64::MAX;
+        live.free_bytes = u64::MAX;
         r.shrinkable_volumes.insert(0, live);
     });
     click(&mut h, "Try or install it");
@@ -163,7 +163,7 @@ fn drives_without_room_and_the_live_system_itself_are_not_usable() {
     click(&mut h, "Continue");
     assert_eq!(h.state().source_drive.as_deref(), Some("C:"));
     assert!(h.query_by_label("L: LIVE_DATA").is_none());
-    h.get_by_label("Windows can only free up 2 GB here");
+    h.get_by_label("Only 2 GB free, which isn't enough");
 }
 
 #[test]
@@ -253,34 +253,4 @@ fn sizes_follow_the_download() {
     assert_eq!(data_part_mb_for(0, false), 4096);
     assert_eq!(short_mb(9728), "9.5 GB");
     assert_eq!(short_bytes(60 * gb), "60 GB");
-}
-
-#[test]
-fn drive_step_waits_for_the_shrink_check() {
-    let mut h = demo();
-    let (_tx, rx) = mpsc::channel();
-    h.state_mut().shrink_check = ShrinkCheck::Running(rx);
-    click(&mut h, "Try or install it");
-    click(&mut h, "Browse for an .iso file");
-    click(&mut h, "Continue");
-    assert_eq!(screen(&h), Screen::Step(Flow::Install, 1));
-    assert!(h.state().source_drive.is_none());
-    assert!(h.query_by_role_and_label(Role::Button, "D: Data").is_none(), "no drives yet");
-    click(&mut h, "Continue");
-    assert_eq!(screen(&h), Screen::Step(Flow::Install, 1));
-
-    // D: has plenty of free space, but Windows can't shrink it enough.
-    h.state_mut().apply_shrink_limits(&[("D:".into(), 1024)]);
-    h.run_steps(3);
-    assert_eq!(h.state().source_drive.as_deref(), Some("C:"));
-    click(&mut h, "Continue");
-    assert_eq!(screen(&h), Screen::Step(Flow::Install, 2));
-}
-
-#[test]
-fn only_installing_asks_for_the_shrink_check() {
-    let mut h = demo();
-    h.state_mut().shrink_check = ShrinkCheck::NotAsked;
-    click(&mut h, "Remove it");
-    assert!(matches!(h.state().shrink_check, ShrinkCheck::NotAsked));
 }

@@ -80,8 +80,7 @@ pub fn partitions() -> io::Result<Vec<DiskPartition>> {
     Ok(found)
 }
 
-/// Windows (NTFS) drives. How far each can shrink is slow to work out, so until that is
-/// checked `max_shrink_bytes` is only the free space.
+/// Windows (NTFS) drives.
 pub fn ntfs_volumes() -> Vec<ShrinkableVolume> {
     drive_letters()
         // The device number leaves out made-up drives, such as ones from `subst`.
@@ -117,7 +116,6 @@ fn ntfs_volume(letter: char) -> Option<ShrinkableVolume> {
         label: from_wide(&label),
         free_bytes: free,
         total_bytes: total,
-        max_shrink_bytes: free,
     })
 }
 

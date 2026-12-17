@@ -55,7 +55,6 @@ pub struct ShrinkableVolume {
     pub label: String,
     pub free_bytes: u64,
     pub total_bytes: u64,
-    pub max_shrink_bytes: u64,
 }
 
 #[derive(Debug, Clone)]

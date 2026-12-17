@@ -11,10 +11,6 @@ mod linux;
 
 pub trait SystemBackend {
     fn scan(&self) -> ScanReport;
-    /// How far each drive can shrink. Slow, so it is only asked for when installing.
-    fn shrink_limits(&self) -> Vec<(String, u64)> {
-        Vec::new()
-    }
     fn execute_plan(&self, plan: &RemovalPlan, dry_run: bool) -> Vec<ActionLog>;
     fn execute_install_prep(&self, plan: &InstallPrepPlan, dry_run: bool) -> Vec<ActionLog>;
     fn rollback_install_prep(&self, source_drive: &str, dry_run: bool) -> Vec<ActionLog>;
@@ -160,14 +156,12 @@ pub fn demo_scan_report() -> ScanReport {
                 label: "Data".to_string(),
                 free_bytes: 60_000_000_000,
                 total_bytes: 220_000_000_000,
-                max_shrink_bytes: 55_000_000_000,
             },
             ShrinkableVolume {
                 drive_letter: "C:".to_string(),
                 label: "Windows".to_string(),
                 free_bytes: 137_000_000_000,
                 total_bytes: 450_000_000_000,
-                max_shrink_bytes: 110_000_000_000,
             },
         ],
         warnings: vec![

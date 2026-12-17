@@ -228,18 +228,10 @@ impl Outcome {
     }
 }
 
-/// How far drives can shrink takes Windows several seconds, so only the install flow asks.
-enum ShrinkCheck {
-    NotAsked,
-    Running(Receiver<Vec<(String, u64)>>),
-    Done,
-}
-
 pub struct DistroSmithApp {
     report: ScanReport,
     is_scanning: bool,
     scan_rx: Option<Receiver<ScanReport>>,
-    shrink_check: ShrinkCheck,
     task_rx: Option<Receiver<Vec<ActionLog>>>,
     demo_mode: bool,
     screen: Screen,
@@ -287,7 +279,6 @@ impl DistroSmithApp {
             },
             is_scanning: false,
             scan_rx: None,
-            shrink_check: ShrinkCheck::NotAsked,
             task_rx: None,
             demo_mode: false,
             screen: Screen::Home,
@@ -327,11 +318,6 @@ impl DistroSmithApp {
     }
 
     fn apply_report(&mut self, report: ScanReport) {
-        self.shrink_check = if report.is_demo {
-            ShrinkCheck::Done
-        } else {
-            ShrinkCheck::NotAsked
-        };
         self.report = report;
         self.is_scanning = false;
         self.scan_rx = None;
@@ -362,7 +348,6 @@ impl DistroSmithApp {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        self.poll_shrink_check(ctx);
         if let Some(rx) = &self.task_rx {
             let logs = match rx.try_recv() {
                 Ok(logs) => logs,
@@ -377,49 +362,6 @@ impl DistroSmithApp {
             self.task_rx = None;
             self.finish(ctx, logs, false);
         }
-    }
-
-    /// Starts when the install flow opens, so it is often done before the drive step.
-    fn poll_shrink_check(&mut self, ctx: &egui::Context) {
-        let limits = match &self.shrink_check {
-            ShrinkCheck::Done => return,
-            ShrinkCheck::NotAsked => {
-                let installing = matches!(self.screen, Screen::Step(Flow::Install, _));
-                if installing && self.scan_is_current() && self.report.is_admin {
-                    let (tx, rx) = mpsc::channel();
-                    self.shrink_check = ShrinkCheck::Running(rx);
-                    let ctx = ctx.clone();
-                    std::thread::spawn(move || {
-                        let _ = tx.send(get_backend().shrink_limits());
-                        ctx.request_repaint();
-                    });
-                }
-                return;
-            }
-            ShrinkCheck::Running(rx) => match rx.try_recv() {
-                Ok(limits) => limits,
-                Err(TryRecvError::Empty) => return,
-                // Free space stays the estimate, and the limit is checked again before shrinking.
-                Err(TryRecvError::Disconnected) => Vec::new(),
-            },
-        };
-        self.apply_shrink_limits(&limits);
-    }
-
-    fn apply_shrink_limits(&mut self, limits: &[(String, u64)]) {
-        for v in &mut self.report.shrinkable_volumes {
-            if let Some((_, max)) = limits.iter().find(|(letter, _)| *letter == v.drive_letter) {
-                v.max_shrink_bytes = *max;
-            }
-        }
-        self.shrink_check = ShrinkCheck::Done;
-        if self.screen == Screen::Step(Flow::Install, 1) {
-            self.pick_default_drive();
-        }
-    }
-
-    fn shrink_limits_known(&self) -> bool {
-        matches!(self.shrink_check, ShrinkCheck::Done)
     }
 
     fn finish(&mut self, ctx: &egui::Context, logs: Vec<ActionLog>, was_demo: bool) {
@@ -487,7 +429,7 @@ impl DistroSmithApp {
         }
         match (flow, step) {
             (Flow::Install, 0) => !self.iso_path.is_empty(),
-            (Flow::Install, _) => self.shrink_limits_known() && self.chosen_volume().is_some_and(|v| self.fits(v)),
+            (Flow::Install, _) => self.chosen_volume().is_some_and(|v| self.fits(v)),
             (Flow::Remove, 0) => self.efi_folder.is_some(),
             (Flow::Remove, _) => {
                 self.keep_partitions
@@ -510,7 +452,7 @@ impl DistroSmithApp {
             return;
         }
         self.screen = Screen::Step(flow, step + 1);
-        if flow == Flow::Install && step == 0 && self.shrink_limits_known() {
+        if flow == Flow::Install && step == 0 {
             self.pick_default_drive();
         }
         if step + 1 == flow.review_step() {
@@ -570,8 +512,10 @@ impl DistroSmithApp {
         self.boot_part_mb + self.data_part_mb
     }
 
+    /// Windows may still refuse to shrink it this far. Asking can take minutes, so that is
+    /// only checked for the chosen drive, just before shrinking it.
     fn fits(&self, v: &ShrinkableVolume) -> bool {
-        v.max_shrink_bytes >= self.needed_mb() * 1024 * 1024
+        v.free_bytes >= self.needed_mb() * 1024 * 1024
     }
 
     fn windows_drives(&self) -> Vec<ShrinkableVolume> {
